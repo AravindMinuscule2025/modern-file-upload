@@ -14,12 +14,11 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
   const [projectName, setProjectName] = useState('');
   const [projectStatus, setProjectStatus] = useState<string | undefined>(undefined);
   const [projectDate, setProjectDate] = useState<Date | undefined>(undefined);
-
   const [isSiteSelectionEnabled, setIsSiteSelectionEnabled] = useState(false);
   const [selectedSite, setSelectedSite] = useState<string | undefined>(undefined);
   const [selectedFolders, setSelectedFolders] = useState<ITag[]>([]);
-  const [documentTypes, setDocumentTypes] = useState<{ [key: number]: string }>({});//empty object
-
+  const [selectedDocumentType, setSelectedDocumentType] = useState<string | undefined>(undefined);
+  const [selectedDocumentCategory, setSelectedDocumentCategory] = useState<string | undefined>(undefined);
 
   const selection = useMemo(
     () =>
@@ -27,7 +26,7 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
         onSelectionChanged: () => {
           const selectedItems = selection.getSelection() as any[];
           const ids = selectedItems.map(i => i.Id);
-          onSelectionChange(ids); //  notify parent
+          onSelectionChange(ids); //notify parent
         }
       }),
     []
@@ -39,18 +38,14 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
     _index?: number,
     value?: string
   ) => {
-
-    // When user types or clears using backspace
     if (!option) {
       setProjectStatus(value?.trim() || undefined);
       return;
     }
-
-    // When user selects from dropdown
     setProjectStatus(option.key as string);
   };
 
-  const isSaveEnabled = !!projectName?.trim() || !!projectStatus?.trim() || !!projectDate || selectedFolders?.length > 0;
+  const isSaveEnabled = !!selectedDocumentType?.trim() || !!projectName?.trim() || !!projectStatus?.trim() || !!projectDate || selectedFolders?.length > 0;
 
 
   const siteOptions: IDropdownOption[] = Array.from(
@@ -78,55 +73,53 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
       tag => !selectedFolders.some(selected => selected.key === tag.key)
     );
   };
-  const updateDocumentTypeAndCategory = async (
-    itemId: number,
-    selectedType: string,
-    selectedCategory: string
-  ): Promise<void> => {
-    try {
 
- 
-      const matchedItem = propertyItems.find(
-        (p: any) => p.field_2 === selectedType   // field_2 = Document Type Label
-      );
 
-      const documentTypeGuid = matchedItem?.field_3; // field_3 = Term GUID
 
-      if (!documentTypeGuid) {
-        console.warn("DocumentType GUID not found for:", selectedType);
-        return;
+  const documentTypeOptions: IDropdownOption[] = useMemo(() => {
+    if (!propertyItems || propertyItems.length === 0) return [];
+
+    const options: IDropdownOption[] = [];
+    let currentCategory = "";
+
+    propertyItems.forEach((p: any) => {
+      const category = p.field_1;
+      const typeLabel = p.field_2;
+
+      if (category !== currentCategory) {
+        options.push({
+          key: category,
+          text: category,
+          itemType: DropdownMenuItemType.Header
+        });
+        currentCategory = category;
       }
 
-      await sp.web.lists
-        .getByTitle('ModrenFileUploadLibrary')
-        .items
-        .getById(itemId)
-        .update({
-          documenttypes: selectedType,
-          documentcategory: selectedCategory,
-          documenttypeguid: `${selectedType}|${documentTypeGuid}`
-        });
+      options.push({
+        key: typeLabel,
+        text: typeLabel,
+        data: { category }
+      });
+    });
 
-      setDocumentTypes(prev => ({
-        ...prev,
-        [itemId]: selectedType
-      }));
+    return options;
+  }, [propertyItems]);
 
-      //  await loadListItems();
-
-    } catch (error) {
-      console.error('Error saving Document Type & Category', error);
-    }
-  };
-
-  //save metadata function
 
   const onSaveMetadata = async (): Promise<void> => {
     if (!selectedItem) return;
 
     try {
       const folderNameValue = selectedFolders.map(f => f.name).join(',');
+      const matchedItem = propertyItems.find(
+        (p: any) => p.field_2 === selectedDocumentType   // field_2 = Document Type Label
+      );
+
+
       const updatePayload: any = {
+        documenttypes: selectedDocumentType || null,
+        documentcategory: selectedDocumentCategory || null,
+        documenttypeguid: `${selectedDocumentType}|${matchedItem?.field_3 || null}`,
         Name1: projectName || null,
         ProjectStatus: projectStatus || null,
         DueDate: projectDate || null,
@@ -160,6 +153,8 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
 
   //reset pannel state
   const resetPanelState = () => {
+    setSelectedDocumentCategory(undefined);
+    setSelectedDocumentType(undefined);
     setSelectedItem(null);
     setProjectName('');
     setProjectStatus(undefined);
@@ -172,114 +167,75 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
 
   //DetailsList columns
   const columns: IColumn[] = [
-    { key: 'col1', name: 'Title', fieldName: 'filename', minWidth: 80, maxWidth: 200, isResizable: true },
+    { key: 'col1', name: 'FileName', fieldName: 'filename', minWidth: 80, maxWidth: 200, isResizable: true },
     {
-      key: 'col2', name: 'FolderName', minWidth: 80, maxWidth: 100, isResizable: true,
+      key: 'col2', name: 'PropertyCode', minWidth: 80, maxWidth: 200, isResizable: true,
       onRender: (item: any) => {
         if (item.foldername !== 'duplicatefile') {
           return item.foldername;
         }
-
         return (
-          <>
-
-            {item.foldername}
+          <div style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,               // spacing between text & icon
+            lineHeight: '32px'
+          }}
+          >
+            <span>{item.foldername}</span>
             <IconButton
               iconProps={{ iconName: 'Edit' }}
+              styles={{
+                root: {
+                  height: 24,
+                  width: 24,
+                  padding: 0
+                }
+              }}
               onClick={() => onRenameClick(item)}
+
             />
-          </>
+          </div>
         );
       }
     },
     {
       key: 'col3',
-      name: 'DocumentTypes',
-      minWidth: 80,
-      maxWidth: 200,
-      isResizable: true,
-      onRender: (item) => {
-        if (!propertyItems || propertyItems.length === 0) {
-          return "Loading...";
-        }
-
-        // Build grouped options
-        const groupedOptions: IDropdownOption[] = [];
-
-        let currentCategory = "";
-        propertyItems.forEach((p: any) => {
-          const category = p.field_1;
-          // Document Category
-          const typeLabel = p.field_2;    // Document Type label
-          // const termGuid = p.DocumetTypeGuid;      // Term GUID
-          if (category !== currentCategory) {
-            // Add a header when category changes
-            groupedOptions.push({
-              key: category,
-              text: category,
-              itemType: DropdownMenuItemType.Header
-            });
-            currentCategory = category;
-          }
-
-          // Add child types
-          groupedOptions.push({
-            key: typeLabel,     // ✅ SAME as backend value
-            text: typeLabel,
-            data: {
-              category: category   // ✅ object
-            }
-          });
-
-        });
-
-        return (
-          <Dropdown
-            placeholder="Select Document Type"
-            options={groupedOptions}
-            selectedKey={documentTypes[item.Id] ?? item.documenttypes} //  show saved value
-            disabled={item.foldername === 'duplicatefile'}   // THIS LINE
-            styles={{
-              root: { width: 200 }
-            }}
-            calloutProps={{
-              calloutMaxHeight: 200, //dropdownoption max height
-              calloutWidth: 200 //dropdownoption width
-            }}
-            onChange={(_, option) => {
-              if (!option || option.itemType === DropdownMenuItemType.Header) return;
-              const selectedType = option.text as string;               // ✅ string
-              const selectedCategory = option.data.category as string;
-                console.log("Selected Type:", selectedType);
-  console.log("Selected Category:", selectedCategory);
-              updateDocumentTypeAndCategory(item.Id, selectedType, selectedCategory);
-            }}
-          />
-        );
+      name: 'DocumentType',
+      minWidth: 30,
+     isResizable: true,
+      onRender: (item: any) => {
+        return item.documenttypes || '';
       }
+
     },
     {
-      key: 'col4',
+      key: 'col3',
       name: 'MetaData',
       minWidth: 20,
+      isResizable: true,
       onRender: (item) => {
-
+        const isDisabled = item.foldername === 'duplicatefile';
         const hasMetadata =
+          !!item.documenttypes ||
           !!item.Name1 ||
           !!item.ProjectStatus ||
           !!item.DueDate;
 
         return (
-          <IconButton
+          <DefaultButton
+            text={hasMetadata ? 'Edit' : 'Add'}
             iconProps={{
               iconName: hasMetadata ? 'Edit' : 'Tag'
             }}
-            title={hasMetadata ? 'Edit Metadata' : 'Add Metadata'}
-            ariaLabel={hasMetadata ? 'Edit Metadata' : 'Add Metadata'}
+            title={isDisabled ? 'Metadata disabled for duplicate file' : undefined}
+            ariaLabel="Metadata"
+            disabled={isDisabled}
             onClick={() => {
-              setSelectedItem(item);
-              console.log('click', item);
+              if (isDisabled) return;
 
+              setSelectedItem(item);
+              setSelectedDocumentType(item.documenttypes || undefined);
               setProjectName(item.Name1 || '');
               setProjectStatus(item.ProjectStatus || undefined);
               setProjectDate(item.DueDate && !isNaN(Date.parse(item.DueDate))
@@ -291,6 +247,7 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
         );
       }
     }
+    
   ];
   //custom row style
   const onRenderRow = (props?: IDetailsRowProps) => {
@@ -327,14 +284,14 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
         text="Save"
         disabled={!isSaveEnabled}
 
-        onClick={() => onSaveMetadata()} // ✅ function executed
+        onClick={() => onSaveMetadata()} //function executed
       />
 
       <DefaultButton
         text="Cancel"
         onClick={() => {
           setIsPanelOpen(false);
-          resetPanelState();   // ✅ same reset
+          resetPanelState();   //same reset
 
         }}
       />
@@ -379,17 +336,38 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
         onRenderFooterContent={onRenderFooterContent}
         isFooterAtBottom={true}
       >
-
         {selectedItem && (
           <>
-            <p><b>File:</b> {selectedItem.FileLeafRef}</p>
+            <p><b>File:</b> {selectedItem.filename}</p>
+            <p><b>DocumentCatagory:</b> {selectedItem.aidocumentcategory}
+              <br></br>
+              <b>DocumentType:</b> {selectedItem.aidocumenttype}</p>
+            <Dropdown
+              label="Document Type"
+              placeholder="Select Document Type"
+              options={documentTypeOptions}
+              selectedKey={selectedDocumentType}
+              // styles={{
+              //   root: { width: 200 }   //  dropdown control width
+              // }}
+              calloutProps={{
+                calloutMaxHeight: 350, //  max height for options
+                calloutWidth: 350      // dropdown list width
+              }}
+              onChange={(_, option) => {
+                if (!option || option.itemType === DropdownMenuItemType.Header) return;
+                setSelectedDocumentType(option.text as string);
+                setSelectedDocumentCategory(option.data.category as string);
 
+              }}
+            />
             <TextField
               label="Project Name"
               placeholder="Enter project name"
               value={projectName}
               onChange={(_, value) => setProjectName(value || '')}
             />
+
             <ComboBox
               key={projectStatus ?? 'empty'}
               label="Status"
@@ -466,7 +444,7 @@ const FileListDetails: React.FC<IFileListDetails> = ({ uploadItems, propertyItem
                 pickerCalloutProps={{
                   styles: {
                     root: {
-                      width: 350,        // ✅ increase dropdown width
+                      width: 350,        //  increase dropdown width
                       maxWidth: 350
                     }
                   }

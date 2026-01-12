@@ -7,6 +7,7 @@ import "@pnp/sp/folders";
 import type { IModrenFileUploadProps } from './IModrenFileUploadProps';
 import FileListDetails from './FileListDetails';
 import { Stack, PrimaryButton, ProgressIndicator, Dialog, TextField, DialogFooter, DefaultButton } from '@fluentui/react';
+import OpenAI from "openai";
 
 //functional component  ModrenFileUpload
 const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
@@ -14,47 +15,53 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
   //Injects SPFx context,authentication automatically current site,current user
   const sp = spfi().using(SPFx(props.webcontext));
 
-  //Store List Items
-  const [uploadItems, setUploadItems] = useState<any[]>([]);
+  // SP List Stored items states
+  const [uploadItems, setUploadItems] = useState<any[]>([]); //uploaded files and their details
   const [propertyItems, setPropertyItems] = useState<any[]>([]);//document category and types
-  const [folderSiteItems, setFolderSiteItems] = useState<any[]>([]);//folder code and site 
-
+  const [folderSiteItems, setFolderSiteItems] = useState<any[]>([]);//folder code and site url 
   //upload progressBar state and label
   const [uploadProgress, setUploadProgress] = useState<number | undefined>();
   const [progressLabel, setProgressLabel] = useState<string>("");
-  const [selectedItemIds, setSelectedItemIds] = React.useState<number[]>([]);
-  const [isDragging, setIsDragging] = React.useState(false);
+  //selected items state
+  const [selectedItemIds, setSelectedItemIds] = useState<number[]>([]);
+  //drag and drop state
+  const [isDragging, setIsDragging] = useState(false);
+  //rename dialog state
   const [showRenameDialog, setShowRenameDialog] = useState(false);
   const [renameItem, setRenameItem] = useState<any | null>(null);
   const [newFileName, setNewFileName] = useState<string>('');
 
-   const fullSiteUrl = props.webcontext.pageContext.site.absoluteUrl
+  //full site url
+  const fullSiteUrl = props.webcontext.pageContext.site.absoluteUrl
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+
   interface ISiteInfo {
     folderCode: string;
     siteName: string | null;
   }
+
   //replacement of componentDidMount Runs automatically ONCE
   useEffect(() => {
     loadListItems();
     loadPropertyList();
     loadFolderSiteItems();
 
-  }, []);
+  }, []); // Empty dependency array ensures this runs only once on mount
 
   const handleRenameClick = (item: any) => {
     const fileNameWithoutExtension = item.filename.replace(/\.[^/.]+$/, "");
-
     setRenameItem(item);
     setNewFileName(fileNameWithoutExtension); // name without extension
     setShowRenameDialog(true);
 
   };
+
+
   const handleRenameSave = async () => {
     if (!renameItem || !newFileName.trim()) return;
 
-    // 1️⃣ Build final file name (keep extension)
+    //  Build final file name (keep extension)
     const oldName = renameItem.filename;
     const extIndex = oldName.lastIndexOf('.');
     const extension = extIndex > -1 ? oldName.substring(extIndex) : '';
@@ -62,16 +69,13 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
     const folderCode = oldName.includes('-') ? oldName.split('-')[0] : '';
     const libraryUrl =
       `${props.webcontext.pageContext.web.serverRelativeUrl}/ModrenFileUploadLibrary`;
-
     const filePath = `${libraryUrl}/${finalFileName}`;
     const alreadyUploaded = await isFileExistsInLibrary(filePath);
-
     if (alreadyUploaded) {
       alert(`File "${finalFileName}" is already uploaded.`);
       return;
     }
-
-    // 2️⃣ Check if file with final name already exists in target library
+    //  Check if file with final name already exists in target library
     let siteInfo: ISiteInfo = {
       folderCode: '',
       siteName: null,
@@ -82,7 +86,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
     let fileExists = false;
     if (siteInfo.siteName) {
       const spSubsite = spfi(siteInfo.siteName).using(SPFx(props.webcontext));
-      // 3. Build folder path
+      //  Build folder path
       const webInfo = await spSubsite.web.select("ServerRelativeUrl")();
       const folderPath = `${webInfo.ServerRelativeUrl}/Documents/${siteInfo.folderCode}`;
       const filePath = `${folderPath}/${finalFileName}`;
@@ -109,6 +113,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
     await loadListItems();
 
   }
+
   const handleDragEnter = (e: React.DragEvent<HTMLDivElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -140,6 +145,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
       e.dataTransfer.clearData();
     }
   };
+
   const loadPropertyList = async () => {
     try {
       const Listitems = await sp.web.lists.getByTitle("TermStoreDocumetTypeList")
@@ -157,7 +163,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
       const Listdata = await sp.web.lists
         .getByTitle("ModrenFileUploadLibrary")
         .items
-        .select("Id", "FileLeafRef", "filename", "foldername", "documenttypes", "Name1", "ProjectStatus", "DueDate", "SiteSelectionEnabled", "Sitename", "documentcategory", "status","documenttypeguid").filter("status eq 'Pending'").top(5000)();
+        .select("Id", "FileLeafRef", "filename", "foldername", "documenttypes", "Name1", "ProjectStatus", "DueDate", "SiteSelectionEnabled", "Sitename", "documentcategory", "status", "documenttypeguid", "aidocumentcategory", "aidocumenttype").filter("status eq 'Pending'").top(5000)();
 
       setUploadItems(Listdata);
     } catch (err) {
@@ -166,7 +172,6 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
 
   };
   const loadFolderSiteItems = async () => {
-
     const items = await sp.web.lists
       .getByTitle('foldernameandsiteurl')
       .items
@@ -195,6 +200,67 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
       siteName: sitename
     };
   };
+
+  const buildCatalogFromPropertyItems = (
+    items: any[]
+  ): Record<string, string[]> => {
+    const catalog: Record<string, string[]> = {};
+
+    items.forEach(p => {
+      if (!p.field_1 || !p.field_2) return;
+
+      if (!catalog[p.field_1]) {
+        catalog[p.field_1] = [];
+      }
+
+      if (!catalog[p.field_1].includes(p.field_2)) {
+        catalog[p.field_1].push(p.field_2);
+      }
+    });
+
+    return catalog;
+  };
+
+
+  const classifyWithAI = async (
+    fileText: string,
+    catalogText: string
+  ): Promise<{ category: string; document_type: string }> => {
+
+    const client = new OpenAI({
+      apiKey: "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",
+      baseURL: "https://openrouter.ai/api/v1",
+      dangerouslyAllowBrowser: true
+    });
+
+    const response = await client.responses.create({
+      model: "gpt-4.1-mini",
+      max_output_tokens: 150,
+      input: `
+You must select exactly ONE category and ONE document type.
+
+Predefined catalog:
+${catalogText}
+
+File content:
+"""${fileText}"""
+
+Return ONLY JSON:
+{
+  "category": "<exact>",
+  "document_type": "<exact>"
+}
+`
+    });
+
+    const raw = response.output_text?.trim();
+    if (!raw) throw new Error("Empty AI response");
+
+    return JSON.parse(
+      raw.replace(/^```json/i, '').replace(/```$/, '').trim()
+    );
+  };
+
   const getRandomizedFileName = (fileName: string): string => {
     const extIndex = fileName.lastIndexOf('.');
     const baseName = extIndex > -1 ? fileName.substring(0, extIndex) : fileName;
@@ -224,6 +290,14 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
   };
 
 
+  const catalog = buildCatalogFromPropertyItems(propertyItems);
+
+  const catalogText = Object.entries(catalog)
+    .map(([cat, types]) =>
+      `Category: ${cat}\n${types.map(t => `- ${t}`).join("\n")}`
+    )
+    .join("\n\n");
+
 
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const files = Array.from(event.target.files as FileList);
@@ -234,6 +308,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
 
     for (let i = 0; i < files.length; i++) {
       const file = files[i];
+
 
       const originalFileName = file.name;
       let uploadFileName = file.name;
@@ -249,6 +324,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
         // setProgressLabel("");
         // continue;
       }
+
       const folderCode = originalFileName.includes('-') ? originalFileName.split('-')[0] : '';
 
       let siteInfo: ISiteInfo = {
@@ -258,7 +334,8 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
       if (folderCode.length > 0) {
         siteInfo = await getSiteByFolderCode(folderCode);
       }
-
+      console.log('siteInfo', siteInfo);
+      let updatedFolderName = '';
       let fileExists = false;
       if (siteInfo.siteName) {
         const spSubsite = spfi(siteInfo.siteName).using(SPFx(props.webcontext));
@@ -267,9 +344,8 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
         const folderPath = `${webInfo.ServerRelativeUrl}/Documents/${siteInfo.folderCode}`;
         const filePath = `${folderPath}/${originalFileName}`;
         fileExists = await isFileExistsInLibrary(filePath);
+        updatedFolderName = siteInfo.folderCode;
       }
-      let updatedFolderName = folderCode;
-
       setUploadProgress(0);
       setProgressLabel(
         `Uploading ${i + 1} of ${files.length}: ${file.name} … 0%`
@@ -281,10 +357,10 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
           file,
           {
             chunkSize: 10485760, // 10 MB
-            Overwrite: true,
+            Overwrite: false,
             progress: (data: { offset: number }) => {
-              const percent = data.offset / file.size; // ✅ 0–1
-              const percentDisplay = Math.round(percent * 100);
+              const percent = data.offset / file.size; //  0–1
+              const percentDisplay = Math.round(percent * 90);
 
               setUploadProgress(percent);
               setProgressLabel(
@@ -293,6 +369,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
             }
           }
         );
+
       const fileUrl = `${libraryUrl}/${uploadFileName}`;
       const uploadedFile = sp.web.getFileByServerRelativePath(fileUrl);
       const item = await uploadedFile.getItem();
@@ -301,12 +378,35 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
         updatedFolderName = "duplicatefile";
       }
       const subsitesurl = `${fullSiteUrl}${'/'}${siteInfo.siteName}`
+
+      const fileText = await file.text();
+      const MAX_CHARS = 1000;
+
+      const trimmedText = fileText.substring(0, MAX_CHARS);
+
+      console.log('trimmedText', trimmedText.length);
+
+      // Call AIs
+      const aiResult = await classifyWithAI(trimmedText, catalogText);
+
+      // 4Validate against propertyItems
+      const matched = propertyItems.find(
+        p =>
+          p.field_1 === aiResult.category &&
+          p.field_2 === aiResult.document_type
+      );
+
+      if (!matched) {
+        throw new Error("AI returned invalid document type");
+      }
+
       await item.update({
         filename: originalFileName,
         foldername: updatedFolderName,
         Sitename: siteInfo.siteName,
-        subsiteurl: subsitesurl
-
+        subsiteurl: subsitesurl,
+        aidocumenttype: aiResult.document_type,
+        aidocumentcategory: aiResult.category
       });
 
       // Refresh library items AFTER upload completes
@@ -316,17 +416,16 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
     }
 
 
-
-    setUploadProgress(undefined);
-    setProgressLabel("");
+    setUploadProgress(undefined); // hide bar
+    setProgressLabel(""); 
 
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
     }
   };
+
   const handleDelete = async (): Promise<void> => {
     if (selectedItemIds.length === 0) return;
-
     const confirmDelete = window.confirm(
       `Are you sure you want to delete ${selectedItemIds.length} file?`
     );
@@ -353,6 +452,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
       console.error("Error deleting items:", error);
     }
   };
+
   const handleSubmit = async (): Promise<void> => {
     if (selectedItemIds.length === 0) return;
 
@@ -386,7 +486,7 @@ const ModrenFileUpload: React.FC<IModrenFileUploadProps> = (props) => {
           .update({
             status: "Submitted"
           });
-        isAnySubmitted = true; // ✅ success
+        isAnySubmitted = true; //  success
 
       }
       if (isAnySubmitted) {
